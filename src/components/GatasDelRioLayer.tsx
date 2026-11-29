@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { motion, type MotionValue } from 'motion/react';
 
 export type GataVariant = 'red' | 'white' | 'sky' | 'gold' | 'black' | 'pinkSquares';
@@ -432,10 +432,19 @@ export interface GatasDelRioLayerProps {
   opacity: MotionValue<number>;
   x?: MotionValue<number>;
   y?: MotionValue<number>;
+  active?: boolean;
 }
 
-export function GatasDelRioLayer({ opacity, x, y }: GatasDelRioLayerProps) {
+export const GatasDelRioLayer = memo(function GatasDelRioLayer({
+  opacity,
+  x,
+  y,
+  active = true,
+}: GatasDelRioLayerProps) {
   const layerRef = useRef<SVGGElement | null>(null);
+  const activeRef = useRef(active);
+  const syncLoopRef = useRef<(() => void) | null>(null);
+  activeRef.current = active;
 
   // Build 6 randomized cat crossings: 2 keep brisk speed, 4 stroll noticeably slower
   const initialSpecs = useMemo<GataSpec[]>(() => {
@@ -633,11 +642,13 @@ export function GatasDelRioLayer({ opacity, x, y }: GatasDelRioLayerProps) {
       }
     };
 
+    // Posicionar las 6 gatas una vez al montar para que estén listas al aparecer
+    states.forEach((s) => {
+      const pos = sampleRoutePoint(s.spec, s.progress, bounds);
+      applyPose(s, pos, 0);
+    });
+
     if (prefersReduced) {
-      states.forEach((s) => {
-        const pos = sampleRoutePoint(s.spec, s.progress, bounds);
-        applyPose(s, pos, 0);
-      });
       return () => {
         window.removeEventListener('resize', handleResize);
       };
@@ -645,8 +656,24 @@ export function GatasDelRioLayer({ opacity, x, y }: GatasDelRioLayerProps) {
 
     let rafId = 0;
     let lastTime = performance.now();
+    let isRunning = false;
+
+    const shouldRun = () => !document.hidden && activeRef.current && opacity.get() > 0.015;
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      isRunning = false;
+    };
 
     const tick = (now: number) => {
+      if (!shouldRun()) {
+        stopLoop();
+        return;
+      }
+
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
       const pathSpanX = Math.max(bounds.maxX - bounds.minX, 1);
@@ -702,13 +729,37 @@ export function GatasDelRioLayer({ opacity, x, y }: GatasDelRioLayerProps) {
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const syncLoopState = () => {
+      if (shouldRun()) {
+        if (!isRunning) {
+          isRunning = true;
+          lastTime = performance.now();
+          rafId = window.requestAnimationFrame(tick);
+        }
+      } else {
+        stopLoop();
+      }
+    };
+
+    syncLoopRef.current = syncLoopState;
+    const unsubOpacity = opacity.on('change', syncLoopState);
+    document.addEventListener('visibilitychange', syncLoopState);
+    syncLoopState();
 
     return () => {
+      syncLoopRef.current = null;
+      unsubOpacity();
+      document.removeEventListener('visibilitychange', syncLoopState);
       window.removeEventListener('resize', handleResize);
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
     };
-  }, [initialSpecs]);
+  }, [initialSpecs, opacity]);
+
+  // Despertar o pausar el loop al cambiar el prop active sin recrear las 6 gatas
+  useEffect(() => {
+    activeRef.current = active;
+    syncLoopRef.current?.();
+  }, [active]);
 
   return (
     <motion.g ref={layerRef} style={{ opacity, x, y }}>
@@ -932,4 +983,4 @@ export function GatasDelRioLayer({ opacity, x, y }: GatasDelRioLayerProps) {
       })}
     </motion.g>
   );
-}
+});

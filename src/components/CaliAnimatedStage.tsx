@@ -575,19 +575,57 @@ export function CaliAnimatedStage() {
     };
   }, [rawTiltX, rawTiltY]);
 
-  // 2. GSAP continuous sunburst rotation, initial sun rise & river currents
+  // Refs de rendimiento para pausar tweens invisibles y cachear nodos SVG en gama baja
+  const sunburstTweenRef = useRef<gsap.core.Tween | null>(null);
+  const cloudsTweensRef = useRef<gsap.core.Tween[]>([]);
+  const riverTweensRef = useRef<gsap.core.Tween[]>([]);
+  const catWhiskerPathsRef = useRef<SVGPathElement[] | null>(null);
+  const moonMorphDirtyRef = useRef(true);
+  const [isValleyActive, setIsValleyActive] = useState(false);
+  const valleyActiveRef = useRef(false);
+
+  const syncBackgroundTweens = (s: number) => {
+    const hidden = document.hidden;
+    const sunburstShouldRun = !hidden && s > 0.001 && s < 0.355;
+    if (sunburstTweenRef.current) {
+      if (sunburstShouldRun && sunburstTweenRef.current.paused()) {
+        sunburstTweenRef.current.play();
+      } else if (!sunburstShouldRun && !sunburstTweenRef.current.paused()) {
+        sunburstTweenRef.current.pause();
+      }
+    }
+
+    const cloudsShouldRun = !hidden && s < 0.27;
+    const cloudTweens = cloudsTweensRef.current;
+    for (let i = 0; i < cloudTweens.length; i += 1) {
+      const tw = cloudTweens[i];
+      if (cloudsShouldRun && tw.paused()) tw.play();
+      else if (!cloudsShouldRun && !tw.paused()) tw.pause();
+    }
+
+    const riverShouldRun = !hidden && s >= 0.215 && s <= 0.635;
+    const riverTweens = riverTweensRef.current;
+    for (let i = 0; i < riverTweens.length; i += 1) {
+      const tw = riverTweens[i];
+      if (riverShouldRun && tw.paused()) tw.play();
+      else if (!riverShouldRun && !tw.paused()) tw.pause();
+    }
+  };
+
+  // 2. GSAP continuous sunburst rotation, initial sun rise & river currents (pausados automáticamente fuera de escena)
   useEffect(() => {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (prefersReduced || !stageRef.current) return;
 
     const ctx = gsap.context(() => {
       if (sunburstRef.current) {
-        gsap.to(sunburstRef.current, {
+        sunburstTweenRef.current = gsap.to(sunburstRef.current, {
           rotation: 360,
           duration: 42,
           repeat: -1,
           ease: 'none',
           svgOrigin: '500 580',
+          paused: true,
         });
       }
 
@@ -595,6 +633,7 @@ export function CaliAnimatedStage() {
         const clouds = dayCloudsRef.current.querySelectorAll<SVGGElement>('.day-cloud');
         const initialProgresses = [0.26, 0.62, 0.42, 0.14, 0.78, 0.51, 0.84, 0.31];
         const durations = [32, 38, 28, 44, 35, 36, 41, 30];
+        const list: gsap.core.Tween[] = [];
         clouds.forEach((cloud, index) => {
           const tween = gsap.fromTo(
             cloud,
@@ -607,13 +646,16 @@ export function CaliAnimatedStage() {
             }
           );
           tween.progress(initialProgresses[index % initialProgresses.length]);
+          list.push(tween);
         });
+        cloudsTweensRef.current = list;
       }
 
       if (riverFlowRef.current) {
         const streams = riverFlowRef.current.querySelectorAll('.river-stream');
+        const list: gsap.core.Tween[] = [];
         streams.forEach((stream, index) => {
-          gsap.fromTo(
+          const tween = gsap.fromTo(
             stream,
             { strokeDashoffset: 0 },
             {
@@ -621,14 +663,29 @@ export function CaliAnimatedStage() {
               duration: 3.4 + index * 0.65,
               repeat: -1,
               ease: 'none',
+              paused: true,
             }
           );
+          list.push(tween);
         });
+        riverTweensRef.current = list;
       }
     }, stageRef);
 
-    return () => ctx.revert();
-  }, []);
+    const handleVisibility = () => {
+      syncBackgroundTweens(smoothScroll.get());
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    syncBackgroundTweens(smoothScroll.get());
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      sunburstTweenRef.current = null;
+      cloudsTweensRef.current = [];
+      riverTweensRef.current = [];
+      ctx.revert();
+    };
+  }, [smoothScroll]);
 
   // Fase 0 (0 -> 0.213 del scroll): 100% de día puro (primer copy y zoom 3D de "cumple" terminan antes del atardecer)
   // Fase 1 (0.213 -> 0.362 del scroll): atardecer completo y recorrido total del río (termina en 0.332);
@@ -779,78 +836,102 @@ export function CaliAnimatedStage() {
       setIsVosFallTriggered(false);
     }
 
+    // Pausar/reanudar animaciones de fondo invisibles y ciclo de las 6 gatas del río
+    syncBackgroundTweens(s);
+    const inValleyWindow = s >= 0.215 && s <= 0.635;
+    if (valleyActiveRef.current !== inValleyWindow) {
+      valleyActiveRef.current = inValleyWindow;
+      setIsValleyActive(inValleyWindow);
+    }
+
     // Fase 5 secuencial (0.935 -> 0.988):
     // 1) Ojos (0.00 -> 0.25), 2) Nariz (0.25 -> 0.46), 3) Boca y bigotes (0.46 -> 0.72), 4) Silueta (0.72 -> 1.00)
-    const seq = clamp((s - 0.935) / 0.053, 0, 1);
+    // En gama baja evitamos reconstruir paths Bezier y tocar DOM cuando la luna aún no está mutando (s < 0.934)
+    if (s >= 0.934 || moonMorphDirtyRef.current) {
+      const seq = clamp((s - 0.935) / 0.053, 0, 1);
 
-    // 1. Ojos
-    const eyeProgress = clamp(seq / 0.25, 0, 1);
-    const eyeEase = 1 - Math.pow(1 - eyeProgress, 2.2);
-    const eyeScale = 0.2 + 0.8 * eyeEase;
-    if (catEyeLeftRef.current) {
-      catEyeLeftRef.current.setAttribute('opacity', eyeEase.toFixed(3));
-      catEyeLeftRef.current.setAttribute(
-        'transform',
-        `translate(423 532) scale(${eyeScale.toFixed(3)}) translate(-423 -532)`
-      );
-    }
-    if (catEyeRightRef.current) {
-      catEyeRightRef.current.setAttribute('opacity', eyeEase.toFixed(3));
-      catEyeRightRef.current.setAttribute(
-        'transform',
-        `translate(577 532) scale(${eyeScale.toFixed(3)}) translate(-577 -532)`
-      );
-    }
+      // 1. Ojos
+      const eyeProgress = clamp(seq / 0.25, 0, 1);
+      const eyeEase = 1 - Math.pow(1 - eyeProgress, 2.2);
+      const eyeScale = 0.2 + 0.8 * eyeEase;
+      if (catEyeLeftRef.current) {
+        catEyeLeftRef.current.setAttribute('opacity', eyeEase.toFixed(3));
+        catEyeLeftRef.current.setAttribute(
+          'transform',
+          `translate(423 532) scale(${eyeScale.toFixed(3)}) translate(-423 -532)`
+        );
+      }
+      if (catEyeRightRef.current) {
+        catEyeRightRef.current.setAttribute('opacity', eyeEase.toFixed(3));
+        catEyeRightRef.current.setAttribute(
+          'transform',
+          `translate(577 532) scale(${eyeScale.toFixed(3)}) translate(-577 -532)`
+        );
+      }
 
-    // 2. Nariz
-    const noseProgress = clamp((seq - 0.25) / 0.21, 0, 1);
-    const noseEase = 1 - Math.pow(1 - noseProgress, 2.2);
-    if (catNoseRef.current) {
-      catNoseRef.current.setAttribute('opacity', noseEase.toFixed(3));
-      catNoseRef.current.setAttribute(
-        'transform',
-        `translate(500 546) scale(${(0.45 + 0.55 * noseEase).toFixed(3)}) translate(-500 -546)`
-      );
-    }
+      // 2. Nariz
+      const noseProgress = clamp((seq - 0.25) / 0.21, 0, 1);
+      const noseEase = 1 - Math.pow(1 - noseProgress, 2.2);
+      if (catNoseRef.current) {
+        catNoseRef.current.setAttribute('opacity', noseEase.toFixed(3));
+        catNoseRef.current.setAttribute(
+          'transform',
+          `translate(500 546) scale(${(0.45 + 0.55 * noseEase).toFixed(3)}) translate(-500 -546)`
+        );
+      }
 
-    // 3. Boca y bigotes en espiral
-    const mouthProgress = clamp((seq - 0.46) / 0.15, 0, 1);
-    const mouthEase = 1 - Math.pow(1 - mouthProgress, 2.1);
-    if (catMouthRef.current) {
-      catMouthRef.current.setAttribute('opacity', mouthEase.toFixed(3));
-      catMouthRef.current.setAttribute(
-        'transform',
-        `translate(500 636) scale(${(0.45 + 0.55 * mouthEase).toFixed(3)}) translate(-500 -636)`
-      );
-    }
+      // 3. Boca y bigotes en espiral
+      const mouthProgress = clamp((seq - 0.46) / 0.15, 0, 1);
+      const mouthEase = 1 - Math.pow(1 - mouthProgress, 2.1);
+      if (catMouthRef.current) {
+        catMouthRef.current.setAttribute('opacity', mouthEase.toFixed(3));
+        catMouthRef.current.setAttribute(
+          'transform',
+          `translate(500 636) scale(${(0.45 + 0.55 * mouthEase).toFixed(3)}) translate(-500 -636)`
+        );
+      }
 
-    const whiskerProgress = clamp((seq - 0.52) / 0.2, 0, 1);
-    const whiskerEase = whiskerProgress < 0.5
-      ? 2 * whiskerProgress * whiskerProgress
-      : 1 - Math.pow(-2 * whiskerProgress + 2, 2) / 2;
-    if (catWhiskersGroupRef.current) {
-      const whiskerOpacity = clamp(whiskerProgress / 0.16, 0, 1);
-      catWhiskersGroupRef.current.setAttribute('opacity', whiskerOpacity.toFixed(3));
-      const dashOffset = (1 - whiskerEase) * 100;
-      const paths = catWhiskersGroupRef.current.querySelectorAll('path');
-      paths.forEach((p) => p.setAttribute('stroke-dashoffset', dashOffset.toFixed(2)));
-    }
+      const whiskerProgress = clamp((seq - 0.52) / 0.2, 0, 1);
+      const whiskerEase = whiskerProgress < 0.5
+        ? 2 * whiskerProgress * whiskerProgress
+        : 1 - Math.pow(-2 * whiskerProgress + 2, 2) / 2;
+      if (catWhiskersGroupRef.current) {
+        const whiskerOpacity = clamp(whiskerProgress / 0.16, 0, 1);
+        catWhiskersGroupRef.current.setAttribute('opacity', whiskerOpacity.toFixed(3));
+        const dashOffset = (1 - whiskerEase) * 100;
+        if (!catWhiskerPathsRef.current) {
+          catWhiskerPathsRef.current = Array.from(
+            catWhiskersGroupRef.current.querySelectorAll('path')
+          );
+        }
+        const paths = catWhiskerPathsRef.current;
+        const dashStr = dashOffset.toFixed(2);
+        for (let i = 0; i < paths.length; i += 1) {
+          paths[i].setAttribute('stroke-dashoffset', dashStr);
+        }
+      }
 
-    // 4. Finalmente, el círculo de la luna se transforma en la silueta del Gato de Tejada
-    const rawMorph = clamp((seq - 0.72) / 0.28, 0, 1);
-    const m = rawMorph < 0.5 ? 2 * rawMorph * rawMorph : 1 - Math.pow(-2 * rawMorph + 2, 2) / 2;
-    moonMorphProgressRef.current = m;
-    syncMoonMorphPaths();
+      // 4. Finalmente, el círculo de la luna se transforma en la silueta del Gato de Tejada
+      const rawMorph = clamp((seq - 0.72) / 0.28, 0, 1);
+      const m = rawMorph < 0.5 ? 2 * rawMorph * rawMorph : 1 - Math.pow(-2 * rawMorph + 2, 2) / 2;
+      moonMorphProgressRef.current = m;
+      syncMoonMorphPaths();
 
-    const tintTone = clamp(seq / 0.72, 0, 1) * 0.62 + m * 0.24;
-    if (moonBodyTintRef.current) {
-      moonBodyTintRef.current.setAttribute('opacity', tintTone.toFixed(3));
-    }
-    if (moonBodyRimRef.current) {
-      moonBodyRimRef.current.setAttribute('stroke-opacity', (m * 0.42).toFixed(3));
-    }
-    if (moonCratersRef.current) {
-      moonCratersRef.current.setAttribute('opacity', (1 - clamp(seq / 0.85, 0, 1) * 0.62).toFixed(3));
+      const tintTone = clamp(seq / 0.72, 0, 1) * 0.62 + m * 0.24;
+      if (moonBodyTintRef.current) {
+        moonBodyTintRef.current.setAttribute('opacity', tintTone.toFixed(3));
+      }
+      if (moonBodyRimRef.current) {
+        moonBodyRimRef.current.setAttribute('stroke-opacity', (m * 0.42).toFixed(3));
+      }
+      if (moonCratersRef.current) {
+        moonCratersRef.current.setAttribute(
+          'opacity',
+          (1 - clamp(seq / 0.85, 0, 1) * 0.62).toFixed(3)
+        );
+      }
+
+      moonMorphDirtyRef.current = s >= 0.934;
     }
 
     if (!catWinkReadyRef.current && s >= 0.988) {
@@ -910,15 +991,6 @@ export function CaliAnimatedStage() {
       cumpleGroupRef.current
     );
 
-    // Medir posición horizontal exacta de "cumple" dentro de "en mi cumple"
-    if (cumpleMeasureFullRef.current && cumpleMeasureWordRef.current) {
-      const fullW = cumpleMeasureFullRef.current.getComputedTextLength();
-      const wordW = cumpleMeasureWordRef.current.getComputedTextLength();
-      if (fullW > 0 && wordW > 0) {
-        cumpleCenterXRef.current = 500 + (fullW - wordW) / 2;
-      }
-    }
-
     // Solo la palabra "cumple" sale volando en un zoom 3D grande atravesando la pantalla al desaparecer
     const wordSpan = cumpleWordSpanRef.current;
     const zoomGroup = cumple3DGroupRef.current;
@@ -965,13 +1037,29 @@ export function CaliAnimatedStage() {
   useMotionValueEvent(cornerY, 'change', () => applyCameraTransform(smoothScroll.get()));
 
   useEffect(() => {
+    const measureCumpleCenter = () => {
+      if (cumpleMeasureFullRef.current && cumpleMeasureWordRef.current) {
+        const fullW = cumpleMeasureFullRef.current.getComputedTextLength();
+        const wordW = cumpleMeasureWordRef.current.getComputedTextLength();
+        if (fullW > 0 && wordW > 0) {
+          cumpleCenterXRef.current = 500 + (fullW - wordW) / 2;
+        }
+      }
+    };
+
+    measureCumpleCenter();
     applyCameraTransform(smoothScroll.get());
     let active = true;
     document.fonts?.ready.then(() => {
-      if (active) applyCameraTransform(smoothScroll.get());
+      if (active) {
+        measureCumpleCenter();
+        applyCameraTransform(smoothScroll.get());
+      }
     });
+    window.addEventListener('resize', measureCumpleCenter, { passive: true });
     return () => {
       active = false;
+      window.removeEventListener('resize', measureCumpleCenter);
     };
   }, [smoothScroll]);
 
@@ -1411,9 +1499,17 @@ export function CaliAnimatedStage() {
     { clamp: true }
   );
 
-  // Visibilidad estricta por ventana de escena (evita que cualquier copy quede fantasma en el fondo de otras escenas)
+  // Visibilidad estricta por ventana de escena (evita copies fantasma y ahorra rasterización SVG en gama baja)
   const enrollPromptVisibility = useTransform(smoothScroll, (s) =>
     s < 0.026 ? 'visible' : 'hidden'
+  );
+  const starsVisibility = useTransform(smoothScroll, (s) => (s >= 0.278 ? 'visible' : 'hidden'));
+  const dayCloudsVisibility = useTransform(smoothScroll, (s) => (s < 0.27 ? 'visible' : 'hidden'));
+  const sunburstVisibility = useTransform(smoothScroll, (s) =>
+    s > 0.001 && s < 0.355 ? 'visible' : 'hidden'
+  );
+  const frontLayerVisibility = useTransform(smoothScroll, (s) =>
+    s >= 0.215 && s <= 0.635 ? 'visible' : 'hidden'
   );
   const copy1Visibility = useTransform(smoothScroll, (s) =>
     s >= 0.012 && s <= 0.214 ? 'visible' : 'hidden'
@@ -1432,6 +1528,9 @@ export function CaliAnimatedStage() {
   );
   const copy3Visibility = useTransform(smoothScroll, (s) =>
     s >= 0.648 && s <= 0.77 ? 'visible' : 'hidden'
+  );
+  const copy4Visibility = useTransform(smoothScroll, (s) =>
+    s >= 0.798 && s <= 0.858 ? 'visible' : 'hidden'
   );
 
   // Segundo copy: aparece en el atardecer y desaparece por completo antes del zoom al Cerro de las Tres Cruces (0.558)
@@ -1523,6 +1622,36 @@ export function CaliAnimatedStage() {
     { clamp: true }
   );
 
+  // Cuarto copy: sobre el cielo estrellado encima de Cristo Rey (0.800 -> 0.854, reposo en 0.828)
+  const copy4TitleY = useTransform(smoothScroll, [0.8, 0.816, 0.838, 0.854], [20, 0, 0, -22], {
+    clamp: true,
+  });
+  const copy4TitleOpacity = useTransform(
+    smoothScroll,
+    [0.8, 0.815, 0.838, 0.852],
+    [0, 1, 1, 0],
+    { clamp: true }
+  );
+  const copy4PlaceY = useTransform(smoothScroll, [0.808, 0.822, 0.838, 0.854], [22, 0, 0, -22], {
+    clamp: true,
+  });
+  const copy4PlaceScale = useTransform(smoothScroll, [0.808, 0.822], [0.93, 1], { clamp: true });
+  const copy4PlaceOpacity = useTransform(
+    smoothScroll,
+    [0.808, 0.821, 0.838, 0.852],
+    [0, 1, 1, 0],
+    { clamp: true }
+  );
+  const copy4DetailsY = useTransform(smoothScroll, [0.814, 0.826, 0.838, 0.854], [18, 0, 0, -20], {
+    clamp: true,
+  });
+  const copy4DetailsOpacity = useTransform(
+    smoothScroll,
+    [0.814, 0.825, 0.838, 0.852],
+    [0, 1, 1, 0],
+    { clamp: true }
+  );
+
   return (
     <div
       ref={stageRef}
@@ -1530,6 +1659,7 @@ export function CaliAnimatedStage() {
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerEnd}
       onPointerCancel={handleStagePointerEnd}
+      style={{ contain: 'layout style paint' }}
       className="relative w-full h-dvh overflow-hidden select-none touch-none bg-[#090617]"
       aria-label="Paisaje caleño interactivo controlado con la bandera vertical de Cali o deslizando hacia arriba"
     >
@@ -1892,7 +2022,7 @@ export function CaliAnimatedStage() {
           />
 
           {/* 1d. Estrellas que prenden y apagan en momentos aleatorios durante la noche */}
-          <motion.g style={{ opacity: nightAmbianceOpacity }}>
+          <motion.g style={{ opacity: nightAmbianceOpacity, visibility: starsVisibility }}>
             {[
               { cx: 258, cy: 52, r: 1.3, anim: 'starBlinkA', dur: '5.7s', delay: '-1.3s' },
               { cx: 304, cy: 96, r: 1.0, anim: 'starBlinkB', dur: '7.9s', delay: '-4.2s' },
@@ -1978,7 +2108,7 @@ export function CaliAnimatedStage() {
           </motion.g>
 
           {/* 2. Rayas del sol ancladas al centro del sol (recorte optimizado para gama baja) */}
-          <motion.g style={{ x: sunX, y: sunScrollY, opacity: raysOpacity }}>
+          <motion.g style={{ x: sunX, y: sunScrollY, opacity: raysOpacity, visibility: sunburstVisibility }}>
             <g transform="translate(500 575)">
               <motion.g style={{ scale: sunScale }}>
                 <g transform="translate(-500 -575)">
@@ -2287,7 +2417,7 @@ export function CaliAnimatedStage() {
           </motion.g>
 
           {/* 3b. Nubes suaves solo de día (pasan junto a las crestas y el horizonte para dejar el cielo superior limpio al copy) */}
-          <motion.g style={{ opacity: dayCloudsOpacity, x: cloudsTiltX }}>
+          <motion.g style={{ opacity: dayCloudsOpacity, x: cloudsTiltX, visibility: dayCloudsVisibility }}>
             <g ref={dayCloudsRef}>
               {/* Nube 1: amplia izquierda */}
               <g className="day-cloud" transform="translate(290 0)">
@@ -2911,15 +3041,21 @@ export function CaliAnimatedStage() {
         </motion.div>
 
         {/* Capa frontal SVG: gatas, baranda frontal del puente y guayacanes pasan por encima de la frase del piso */}
-        <svg
+        <motion.svg
           viewBox="0 0 1000 900"
           preserveAspectRatio="xMidYMid slice"
+          style={{ visibility: frontLayerVisibility }}
           className="pointer-events-none absolute inset-0 w-full h-full block"
           aria-hidden="true"
         >
           <g ref={frontCameraGroupRef}>
             {/* 9. Gatas caminando en el tercio inferior (cruzan por el puente, sobre la frase del piso y detrás de los árboles) */}
-            <GatasDelRioLayer opacity={gatasOpacity} x={riverParallaxX} y={riverParallaxY} />
+            <GatasDelRioLayer
+              opacity={gatasOpacity}
+              x={riverParallaxX}
+              y={riverParallaxY}
+              active={isValleyActive}
+            />
 
             {/* 8b. Bordillo frontal sutil del puente */}
             <motion.g
@@ -2987,7 +3123,7 @@ export function CaliAnimatedStage() {
               />
             </motion.g>
           </g>
-        </svg>
+        </motion.svg>
 
         {/* Segundo copy: encabezado y bloque central sobre el cielo */}
         <motion.div
@@ -3247,6 +3383,101 @@ export function CaliAnimatedStage() {
           </div>
         </motion.div>
 
+        {/* Cuarto copy: sobre el cielo estrellado encima de Cristo Rey */}
+        <motion.div
+          style={{ visibility: copy4Visibility }}
+          className="pointer-events-none absolute inset-x-0 top-[6.5dvh] sm:top-[7.5dvh] flex flex-col items-center pl-4 pr-[56px] sm:px-16 text-center"
+          aria-hidden="true"
+        >
+          <div className="flex flex-col items-center max-w-[660px] gap-2 sm:gap-2.5">
+            <motion.p
+              style={{ y: copy4TitleY, opacity: copy4TitleOpacity }}
+              className="-rotate-2 leading-[1.05]"
+            >
+              <span
+                style={{
+                  fontFamily: "'Kaushan Script', cursive",
+                  fontSize: 'clamp(1.85rem, 6.2vw, 2.95rem)',
+                  color: '#FDE047',
+                  textShadow: '0 3px 20px rgba(9, 6, 23, 0.88)',
+                }}
+              >
+                No te olvidés:
+              </span>
+            </motion.p>
+
+            <motion.div
+              style={{ y: copy4PlaceY, scale: copy4PlaceScale, opacity: copy4PlaceOpacity }}
+              className="leading-[1.02]"
+            >
+              <span
+                style={{
+                  fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
+                  fontWeight: 700,
+                  fontSize: 'clamp(1.1rem, 3.6vw, 1.55rem)',
+                  color: '#FBCFE8',
+                  textShadow: '0 2px 14px rgba(9, 6, 23, 0.9)',
+                }}
+              >
+                Lugar{' '}
+              </span>
+              <span
+                className="inline-block -rotate-1"
+                style={{
+                  fontFamily: "'Bagel Fat One', system-ui, sans-serif",
+                  fontSize: 'clamp(2.1rem, 7.2vw, 3.45rem)',
+                  letterSpacing: '-0.025em',
+                  color: '#FFFDF7',
+                  textShadow:
+                    '0 2px 0 rgba(190, 24, 93, 0.72), 0 6px 22px rgba(9, 6, 23, 0.9)',
+                }}
+              >
+                Rio Blanco
+              </span>
+            </motion.div>
+
+            <motion.p
+              style={{ y: copy4DetailsY, opacity: copy4DetailsOpacity }}
+              className="flex flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5 leading-tight"
+            >
+              <span
+                style={{
+                  fontFamily: "'Bagel Fat One', system-ui, sans-serif",
+                  fontSize: 'clamp(1.5rem, 5.2vw, 2.35rem)',
+                  color: '#FDE047',
+                  letterSpacing: '-0.02em',
+                  textShadow: '0 3px 18px rgba(9, 6, 23, 0.9)',
+                }}
+              >
+                4PM
+              </span>
+              <span
+                style={{
+                  fontFamily: "'Bricolage Grotesque', system-ui, sans-serif",
+                  fontWeight: 800,
+                  fontSize: 'clamp(1.25rem, 4.2vw, 1.9rem)',
+                  color: '#F9A8D4',
+                  textShadow: '0 2px 14px rgba(9, 6, 23, 0.9)',
+                }}
+              >
+                -
+              </span>
+              <span
+                style={{
+                  fontFamily: "'Bricolage Grotesque', system-ui, sans-serif",
+                  fontWeight: 800,
+                  fontSize: 'clamp(1.35rem, 4.6vw, 2.15rem)',
+                  letterSpacing: '-0.02em',
+                  color: '#FFFDF7',
+                  textShadow: '0 3px 18px rgba(9, 6, 23, 0.9)',
+                }}
+              >
+                12 de diciembre
+              </span>
+            </motion.p>
+          </div>
+        </motion.div>
+
         {/* Copy final de cierre y botón verde de confirmación a WhatsApp (aparece al completar el Gato de Tejada) */}
         <div
           className="pointer-events-none absolute inset-x-0 bottom-[calc(5.5dvh+20px)] sm:bottom-[calc(4.5dvh+20px)] z-40 flex flex-col items-center px-6 text-center"
@@ -3351,6 +3582,8 @@ export function CaliAnimatedStage() {
           <p>
             Cero afán, buena actitud y paso salsero. (O si querés traer algo, traé billullo)
           </p>
+          <h2>No te olvidés:</h2>
+          <p>Lugar Rio Blanco - 4PM - 12 de diciembre</p>
           <p>Confirmáme si venís o no porque son cupos limitados.</p>
         </div>
 
@@ -3364,17 +3597,19 @@ export function CaliAnimatedStage() {
           className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-6 pr-[76px] sm:pr-[94px] text-center"
         >
           <p
-            className="text-[#FFFDF7] drop-shadow-[0_6px_22px_rgba(3,105,161,0.58)] leading-[1.02] tracking-[-0.025em]"
+            className="text-[#FFFDF7] leading-[1.02] tracking-[-0.025em]"
             style={{
               fontFamily: "'Bagel Fat One', system-ui, sans-serif",
               fontSize: 'clamp(2.2rem, 8.2vw, 3.9rem)',
+              textShadow: '0 4px 16px rgba(3, 105, 161, 0.58), 0 2px 0 rgba(3, 69, 115, 0.45)',
             }}
           >
             Enrolla la bandera
             <span
-              className="block mt-1 text-[#FDE047] drop-shadow-[0_5px_18px_rgba(3,105,161,0.65)]"
+              className="block mt-1 text-[#FDE047]"
               style={{
                 fontSize: 'clamp(1.95rem, 7.2vw, 3.35rem)',
+                textShadow: '0 4px 14px rgba(3, 105, 161, 0.65), 0 2px 0 rgba(120, 53, 15, 0.48)',
               }}
             >
               hasta arriba
@@ -3383,18 +3618,39 @@ export function CaliAnimatedStage() {
 
           {/* Flecha grande y muy notable señalando hacia la bandera y el gesto hacia arriba */}
           <motion.div
-            animate={{ x: [0, 11, 0], y: [3, -6, 3] }}
-            transition={{ duration: 1.55, repeat: Infinity, ease: 'easeInOut' }}
-            className="mt-5 flex items-center justify-center drop-shadow-[0_6px_16px_rgba(3,69,115,0.65)]"
+            animate={currentStage === 0 ? { x: [0, 11, 0], y: [3, -6, 3] } : { x: 0, y: 0 }}
+            transition={
+              currentStage === 0
+                ? { duration: 1.55, repeat: Infinity, ease: 'easeInOut' }
+                : { duration: 0.2 }
+            }
+            className="mt-5 flex items-center justify-center"
+            style={{ willChange: currentStage === 0 ? 'transform' : 'auto' }}
             aria-hidden="true"
           >
             <svg width="118" height="58" viewBox="0 0 118 58" fill="none">
+              <path
+                d="M10 44 C 42 48, 76 40, 102 14"
+                stroke="#034573"
+                strokeOpacity="0.48"
+                strokeWidth="7.5"
+                strokeLinecap="round"
+                strokeDasharray="10 8"
+              />
               <path
                 d="M10 42 C 42 46, 76 38, 102 12"
                 stroke="#FDE047"
                 strokeWidth="5.2"
                 strokeLinecap="round"
                 strokeDasharray="10 8"
+              />
+              <path
+                d="M84 12 L 105 11 L 102 32"
+                stroke="#034573"
+                strokeOpacity="0.52"
+                strokeWidth="8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               />
               <path
                 d="M84 10 L 105 9 L 102 30"

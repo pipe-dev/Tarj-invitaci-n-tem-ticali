@@ -30,6 +30,27 @@
     <script src="https://www.youtube.com/iframe_api" async></script>
   </head>
   <body>
+    <!-- Pre-carga inmediata del reproductor de audio YouTube (144p, 200x200 sin oclusión) desde el milisegundo 0 en paralelo con React -->
+    <iframe
+      id="cali-yt-audio-player"
+      title="Música de fondo de la invitación"
+      width="200"
+      height="200"
+      allow="autoplay; encrypted-media"
+      tabindex="-1"
+      aria-hidden="true"
+      style="position:fixed;bottom:0;left:0;width:200px;height:200px;border:0;opacity:0.01;pointer-events:none;z-index:55;"
+    ></iframe>
+    <script>
+      (function () {
+        var el = document.getElementById('cali-yt-audio-player');
+        if (!el) return;
+        var origin = encodeURIComponent(window.location.origin);
+        el.src =
+          'https://www.youtube.com/embed/xm9T4PbzTTs?enablejsapi=1&autoplay=1&mute=1&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&vq=tiny&start=10&origin=' +
+          origin;
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

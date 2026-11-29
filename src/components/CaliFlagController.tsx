@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { motion, useMotionValue, useTransform, type MotionValue } from 'motion/react';
 
@@ -20,8 +20,9 @@ function clamp(value: number, min: number, max: number) {
 
 const SWIPE_TRIGGER_PX = 28;
 const MAX_PREVIEW_FLAG_DELTA = 0.085;
+const FLAG_ROLL_TILE_H = 110;
 
-export function CaliFlagController({
+export const CaliFlagController = memo(function CaliFlagController({
   flagProgress,
   currentStage,
   totalStages,
@@ -51,7 +52,19 @@ export function CaliFlagController({
   const canRewind = currentStage > 0;
   const showUpCue = canAdvance && !isDragging;
 
-  // Tirón suave y repetitivo de la punta enrollada hacia arriba para mostrar la acción de forma totalmente intuitiva
+  // Altura del viewport en MotionValue para animar TODO 100% con transform GPU (0 reflows de layout)
+  const viewportH = useMotionValue(typeof window !== 'undefined' ? window.innerHeight : 760);
+
+  useEffect(() => {
+    const syncViewportH = () => {
+      viewportH.set(Math.max(window.innerHeight, 320));
+    };
+    syncViewportH();
+    window.addEventListener('resize', syncViewportH, { passive: true });
+    return () => window.removeEventListener('resize', syncViewportH);
+  }, [viewportH]);
+
+  // Tirón suave y repetitivo de la punta enrollada hacia arriba (pausado si la pestaña está oculta)
   const idleTug = useMotionValue(0);
 
   useEffect(() => {
@@ -77,35 +90,48 @@ export function CaliFlagController({
       .to(proxy, { v: 18, duration: 0.24, ease: 'power2.out', onUpdate: sync })
       .to(proxy, { v: 0, duration: 0.4, ease: 'power2.inOut', onUpdate: sync });
 
+    const onVisibility = () => {
+      if (document.hidden) tl.pause();
+      else tl.play();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       tl.kill();
       idleTug.set(0);
     };
   }, [showUpCue, idleTug]);
 
-  // Altura de la tela colgante que se va recogiendo etapa por etapa (y se acorta al instante con cada tirón)
-  const ribbonHeight = useTransform([flagProgress, idleTug], ([p, tug]: number[]) => {
-    const rem = clamp(1 - p, 0, 1);
-    return `calc(16px + ${rem.toFixed(4)} * (100dvh - 44px) - ${tug.toFixed(1)}px)`;
+  // Desplazamiento GPU puro (en px) de cuánta bandera está enrollada desde abajo hacia arriba
+  const rolledPx = useTransform([flagProgress, idleTug, viewportH], ([p, tug, vh]: number[]) => {
+    const travel = Math.max(vh - 48, 220);
+    return clamp(clamp(p, 0, 1) * travel + tug, 0, travel + 26);
   });
 
-  // Posición vertical del rollo cilíndrico (tira hacia arriba en sincronía con la punta de la bandera)
-  const rollTop = useTransform([flagProgress, idleTug], ([p, tug]: number[]) => {
-    const rem = clamp(1 - p, 0, 1);
-    return `calc(8px + ${rem.toFixed(4)} * (100dvh - 48px) - ${tug.toFixed(1)}px)`;
+  // Máscara GPU sin cambiar height: contenedor sube -rolledPx y la tela interna compensa +rolledPx
+  const ribbonMaskY = useTransform(rolledPx, (r) => -r);
+  const ribbonInnerCounterY = useTransform(rolledPx, (r) => r);
+
+  // Posición Y del rollo cilíndrico 3D (anclado a top: 8px, movido 100% por transform translateY)
+  const rollY = useTransform([rolledPx, viewportH], ([r, vh]: number[]) => {
+    const travel = Math.max(vh - 48, 220);
+    return Math.max(0, travel - r);
   });
 
-  // El rollo engrosa ligeramente a medida que acumula más tela enrollada (y al jalar hacia arriba)
-  const rollHeight = useTransform(
+  // Grosor del rollo por scaleY GPU (sin reflow de height)
+  const rollScaleY = useTransform(
     [flagProgress, idleTug],
-    ([p, tug]: number[]) => 26 + clamp(p, 0, 1) * 14 + (tug / 26) * 2.4
+    ([p, tug]: number[]) => 0.78 + clamp(p, 0, 1) * 0.4 + (tug / 26) * 0.07
   );
 
-  // Textura interna de la bandera girando al enrollarse alrededor del cilindro (también gira en el tirón)
-  const rollSpinPosY = useTransform(
-    [flagProgress, idleTug],
-    ([p, tug]: number[]) => `${(p * 620 + tug * 2.4).toFixed(1)}px`
-  );
+  // Giro continuo de las franjas dentro del cilindro movido 100% por transform translateY (0 repaints)
+  const rollSpinY = useTransform([flagProgress, idleTug], ([p, tug]: number[]) => {
+    const offset = (p * 620 + tug * 2.4) % FLAG_ROLL_TILE_H;
+    return -FLAG_ROLL_TILE_H + offset;
+  });
+
+  const arrowY = useTransform(rollY, (y) => y - 40);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -194,18 +220,24 @@ export function CaliFlagController({
         }
       }}
       className="fixed top-0 right-0 bottom-0 z-30 w-[76px] sm:w-[88px] touch-none select-none cursor-grab active:cursor-grabbing focus:outline-none"
+      style={{ contain: 'layout style' }}
     >
-      {/* Tira vertical de la bandera de Cali cubriendo de arriba a abajo */}
+      {/* Tira vertical de la bandera de Cali movida 100% por GPU transform sin reflows */}
       <motion.div
-        style={{
-          height: ribbonHeight,
-          backgroundImage: "url('/assets/aistudio/IMG_4354_d3af8aab.jpeg')",
-          backgroundSize: '100% 100dvh',
-          backgroundPosition: 'top center',
-          backgroundRepeat: 'no-repeat',
-        }}
-        className="pointer-events-none absolute top-0 right-0 w-[44px] sm:w-[54px] overflow-hidden shadow-[-6px_0_22px_rgba(9,6,23,0.38)]"
+        style={{ y: ribbonMaskY, willChange: 'transform' }}
+        className="pointer-events-none absolute top-0 right-0 h-[calc(100dvh-28px)] w-[44px] sm:w-[54px] overflow-hidden shadow-[-4px_0_16px_rgba(9,6,23,0.36)]"
       >
+        <motion.div
+          style={{
+            y: ribbonInnerCounterY,
+            willChange: 'transform',
+            backgroundImage: "url('/assets/aistudio/IMG_4354_d3af8aab.jpeg')",
+            backgroundSize: '100% 100%',
+            backgroundPosition: 'top center',
+            backgroundRepeat: 'no-repeat',
+          }}
+          className="absolute top-0 left-0 right-0 h-dvh"
+        />
         {/* Sombreado textil sutil para darle volumen de tela real */}
         <div
           className="absolute inset-0"
@@ -223,26 +255,29 @@ export function CaliFlagController({
         />
       </motion.div>
 
-      {/* Rollo cilíndrico 3D en el borde inferior que crece y gira al enrollar etapa por etapa */}
+      {/* Rollo cilíndrico 3D movido 100% con GPU translateY + scaleY */}
       <motion.div
         style={{
-          top: rollTop,
-          height: rollHeight,
+          y: rollY,
+          scaleY: rollScaleY,
+          willChange: 'transform',
+          transformOrigin: '50% 50%',
         }}
-        animate={{ scale: isDragging ? 1.06 : 1 }}
-        transition={{ duration: 0.16, ease: 'easeOut' }}
-        className="pointer-events-none absolute right-0 w-[52px] sm:w-[64px] rounded-l-full rounded-r-[4px] overflow-hidden shadow-[-4px_8px_20px_rgba(9,6,23,0.52),0_2px_6px_rgba(9,6,23,0.45)] border-l border-white/35"
+        animate={{ scaleX: isDragging ? 1.06 : 1 }}
+        transition={{ duration: 0.14, ease: 'easeOut' }}
+        className="pointer-events-none absolute top-[8px] right-0 h-[34px] w-[52px] sm:w-[64px] rounded-l-full rounded-r-[4px] overflow-hidden shadow-[-3px_6px_14px_rgba(9,6,23,0.48)] border-l border-white/35"
       >
-        {/* Franjas de la bandera enrollándose en el cilindro */}
+        {/* Franjas girando por GPU transform en lugar de backgroundPositionY */}
         <motion.div
           style={{
+            y: rollSpinY,
+            willChange: 'transform',
             backgroundImage: "url('/assets/aistudio/IMG_4354_d3af8aab.jpeg')",
-            backgroundSize: '100% 110px',
+            backgroundSize: `100% ${FLAG_ROLL_TILE_H}px`,
             backgroundRepeat: 'repeat-y',
-            backgroundPositionX: 'center',
-            backgroundPositionY: rollSpinPosY,
+            backgroundPosition: 'top center',
           }}
-          className="absolute inset-0"
+          className="absolute top-0 left-0 right-0 h-[260px]"
         />
 
         {/* Volumen cilíndrico 3D (brillo superior + sombra curva inferior) */}
@@ -265,32 +300,33 @@ export function CaliFlagController({
         />
       </motion.div>
 
-      {/* Flecha amarilla grande y notable junto al rollo acompañando el tirón hacia arriba */}
+      {/* Flecha amarilla grande y notable junto al rollo (sin filter: drop-shadow para 60fps en gama baja) */}
       {showUpCue && (
         <motion.div
-          style={{ top: rollTop }}
+          style={{ y: arrowY, willChange: 'transform' }}
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.3 }}
-          className="pointer-events-none absolute right-[58px] sm:right-[72px] -mt-10 flex flex-col items-center"
+          transition={{ duration: 0.25 }}
+          className="pointer-events-none absolute top-[8px] right-[58px] sm:right-[72px] flex flex-col items-center"
           aria-hidden="true"
         >
-          <svg
-            width="42"
-            height="62"
-            viewBox="0 0 42 62"
-            fill="none"
-            className="drop-shadow-[0_4px_14px_rgba(9,6,23,0.78)]"
-          >
-            {/* Contorno oscuro sutil para máxima visibilidad sobre cielo claro u oscuro */}
+          <svg width="42" height="62" viewBox="0 0 42 62" fill="none">
+            {/* Sombra vectorial nativa (10x más rápida que CSS filter: drop-shadow en Android) */}
+            <path
+              d="M21 58V13M21 13L9 25M21 13L33 25"
+              stroke="rgba(9, 6, 23, 0.42)"
+              strokeWidth="9.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
             <path
               d="M21 56V11M21 11L9 23M21 11L33 23"
-              stroke="rgba(9, 6, 23, 0.55)"
+              stroke="rgba(9, 6, 23, 0.6)"
               strokeWidth="8.5"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
-            {/* Flecha principal amarilla brillante con punta súper visible */}
+            {/* Flecha principal amarilla brillante */}
             <path
               d="M21 56V11M21 11L9 23M21 11L33 23"
               stroke="#FDE047"
@@ -303,4 +339,4 @@ export function CaliFlagController({
       )}
     </div>
   );
-}
+});

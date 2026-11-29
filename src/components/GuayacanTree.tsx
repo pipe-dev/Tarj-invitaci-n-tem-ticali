@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { motion, type MotionValue } from 'motion/react';
 
 export type GuayacanTrunkStyle =
@@ -249,7 +250,7 @@ function TrunkShape({ style }: { style: GuayacanTrunkStyle }) {
   );
 }
 
-export function GuayacanTree({
+export const GuayacanTree = memo(function GuayacanTree({
   variant,
   baseX,
   baseY,
@@ -278,4 +279,4 @@ export function GuayacanTree({
       </g>
     </motion.g>
   );
-}
+});
