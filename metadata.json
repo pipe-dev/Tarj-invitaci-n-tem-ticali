@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix 35 años con sabor caleño",
+  "description": "Tarjeta de invitación interactiva con sabor caleño para celebrar los 35 años de Caleñita este 12 de diciembre.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

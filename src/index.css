@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bagel Fat One", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --color-cali-fuchsia: #DB2777;
+  --color-cali-orange: #F97316;
+  --color-cali-yellow: #FACC15;
+  --color-cali-espresso: #2A1522;
+  --color-cali-cream: #FFFDF7;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    background-color: var(--color-cali-cream);
+    color: var(--color-cali-espresso);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    overflow-x: clip;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.font-cali-poster {
+  font-family: "Bagel Fat One", system-ui, sans-serif;
+  letter-spacing: -0.04em;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes starBlinkA {
+  0%, 18% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.92;
+  }
+  44% {
+    opacity: 0.5;
+  }
+  56% {
+    opacity: 0.88;
+  }
+  72%, 100% {
+    opacity: 0;
+  }
+}
+
+@keyframes starBlinkB {
+  0%, 10% {
+    opacity: 0.85;
+  }
+  26%, 62% {
+    opacity: 0;
+  }
+  76% {
+    opacity: 0.94;
+  }
+  88% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes starBlinkC {
+  0%, 42% {
+    opacity: 0;
+  }
+  54% {
+    opacity: 0.86;
+  }
+  68% {
+    opacity: 0.72;
+  }
+  82%, 100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+}

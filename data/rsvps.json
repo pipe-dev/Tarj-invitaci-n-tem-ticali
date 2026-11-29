@@ -1,0 +1,10 @@
+[
+  {
+    "id": "seed-1",
+    "name": "Valentina Ríos",
+    "attending": true,
+    "guests": 1,
+    "note": "¡Allá nos vemos con toda la salsa!",
+    "createdAt": "2026-11-28T18:00:00.000Z"
+  }
+]
