@@ -13,6 +13,8 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    overscroll-behavior: none;
+    overflow: hidden;
     font-family: var(--font-sans);
     background-color: var(--color-cali-cream);
     color: var(--color-cali-espresso);
@@ -20,7 +22,8 @@
   }
 
   body {
-    overflow-x: clip;
+    overflow: hidden;
+    overscroll-behavior: none;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 

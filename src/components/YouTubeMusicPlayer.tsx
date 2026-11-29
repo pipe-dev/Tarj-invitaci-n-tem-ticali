@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { EVENT_INFO } from '../utils/partyLogic';
 
@@ -9,9 +9,10 @@ interface YTPlayerInstance {
   unMute: () => void;
   isMuted: () => boolean;
   setVolume: (volume: number) => void;
+  setPlaybackQuality?: (suggestedQuality: string) => void;
+  setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
   getPlayerState: () => number;
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
-  getIframe?: () => HTMLIFrameElement;
   destroy: () => void;
 }
 
@@ -19,10 +20,6 @@ interface YTNamespace {
   Player: new (
     element: HTMLElement | string,
     config: {
-      height?: string | number;
-      width?: string | number;
-      videoId: string;
-      playerVars?: Record<string, string | number>;
       events?: {
         onReady?: (event: { target: YTPlayerInstance }) => void;
         onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
@@ -30,13 +27,6 @@ interface YTNamespace {
       };
     }
   ) => YTPlayerInstance;
-  PlayerState?: {
-    ENDED: number;
-    PLAYING: number;
-    PAUSED: number;
-    BUFFERING: number;
-    CUED: number;
-  };
 }
 
 declare global {
@@ -46,11 +36,14 @@ declare global {
   }
 }
 
-const YT_PLAYING = 1;
 const YT_ENDED = 0;
+const YT_PLAYING = 1;
+const YT_PAUSED = 2;
+const YT_BUFFERING = 3;
 
 export function YouTubeMusicPlayer() {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const playerReadyRef = useRef(false);
   const userMutedRef = useRef(false);
@@ -60,101 +53,137 @@ export function YouTubeMusicPlayer() {
   const [userMuted, setUserMuted] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
 
+  // URL de embed pre-armada desde el primer frame en calidad mínima (144p / tiny) y precarga inmediata
+  const embedSrc = useMemo(() => {
+    const id = EVENT_INFO.youtubeVideoId;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const params = new URLSearchParams({
+      enablejsapi: '1',
+      autoplay: '1',
+      mute: '1',
+      playsinline: '1',
+      controls: '0',
+      disablekb: '1',
+      fs: '0',
+      iv_load_policy: '3',
+      modestbranding: '1',
+      rel: '0',
+      loop: '1',
+      playlist: id,
+      vq: 'tiny',
+      origin,
+    });
+    return `https://www.youtube.com/embed/${id}?${params.toString()}`;
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     let checkTimer: number | null = null;
-    let fallbackTimer: number | null = null;
+    let pollTimer: number | null = null;
+
+    const sendIframeCmd = (func: string, args: unknown[] = []) => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'command', func, args }),
+          '*'
+        );
+      } catch {
+        // Ignore cross-origin postMessage readiness errors
+      }
+    };
+
+    const forceLowestQuality = (player?: YTPlayerInstance | null) => {
+      try {
+        player?.setPlaybackQuality?.('tiny');
+        player?.setPlaybackQualityRange?.('tiny', 'tiny');
+      } catch {
+        // Ignore quality lock errors
+      }
+      sendIframeCmd('setPlaybackQuality', ['tiny']);
+    };
 
     const tryStartWithSound = () => {
+      if (userMutedRef.current) return;
       const player = playerRef.current;
-      if (!player || !playerReadyRef.current || userMutedRef.current) return;
+
+      // Mandar comando directo al iframe incluso antes de que termine el handshake de YT.Player
+      sendIframeCmd('setPlaybackQuality', ['tiny']);
+      sendIframeCmd('unMute');
+      sendIframeCmd('setVolume', [85]);
+      sendIframeCmd('playVideo');
+
+      if (!player || !playerReadyRef.current) return;
       try {
+        forceLowestQuality(player);
         player.unMute();
-        player.setVolume(80);
+        player.setVolume(85);
         player.playVideo();
       } catch {
         // Ignore transient YouTube API readiness exceptions
       }
     };
 
-    const handleUserGesture = () => {
+    const handleUserGesture = (event: Event) => {
       if (userMutedRef.current || unmutedPlayingRef.current) return;
+      if (
+        toggleBtnRef.current &&
+        event.target instanceof Node &&
+        toggleBtnRef.current.contains(event.target)
+      ) {
+        return;
+      }
       tryStartWithSound();
     };
 
+    // Fase de captura para desbloquear audio al instante incluso al tocar la bandera de Cali
+    const captureOpts: AddEventListenerOptions = { capture: true, passive: true };
+
     const attachGestureListeners = () => {
-      window.addEventListener('pointerdown', handleUserGesture, { passive: true });
-      window.addEventListener('touchend', handleUserGesture, { passive: true });
-      window.addEventListener('click', handleUserGesture, { passive: true });
-      window.addEventListener('keydown', handleUserGesture, { passive: true });
-      window.addEventListener('wheel', handleUserGesture, { passive: true });
+      window.addEventListener('pointerdown', handleUserGesture, captureOpts);
+      window.addEventListener('touchstart', handleUserGesture, captureOpts);
+      window.addEventListener('click', handleUserGesture, captureOpts);
+      window.addEventListener('keydown', handleUserGesture, captureOpts);
+      window.addEventListener('wheel', handleUserGesture, captureOpts);
     };
 
     const detachGestureListeners = () => {
-      window.removeEventListener('pointerdown', handleUserGesture);
-      window.removeEventListener('touchend', handleUserGesture);
-      window.removeEventListener('click', handleUserGesture);
-      window.removeEventListener('keydown', handleUserGesture);
-      window.removeEventListener('wheel', handleUserGesture);
+      window.removeEventListener('pointerdown', handleUserGesture, true);
+      window.removeEventListener('touchstart', handleUserGesture, true);
+      window.removeEventListener('click', handleUserGesture, true);
+      window.removeEventListener('keydown', handleUserGesture, true);
+      window.removeEventListener('wheel', handleUserGesture, true);
     };
 
-    const createPlayer = () => {
-      if (disposed || !hostRef.current || !window.YT?.Player) return;
-      // Crear un div interno dedicado para que YT.Player lo reemplace sin tocar el contenedor de React
-      const mountNode = document.createElement('div');
-      hostRef.current.innerHTML = '';
-      hostRef.current.appendChild(mountNode);
+    const attachPlayerToIframe = () => {
+      if (disposed || playerRef.current || !iframeRef.current || !window.YT?.Player) return;
 
-      const player = new window.YT.Player(mountNode, {
-        width: 200,
-        height: 200,
-        videoId: EVENT_INFO.youtubeVideoId,
-        playerVars: {
-          autoplay: 1,
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          iv_load_policy: 3,
-          loop: 1,
-          modestbranding: 1,
-          playsinline: 1,
-          playlist: EVENT_INFO.youtubeVideoId,
-          rel: 0,
-          origin: window.location.origin,
-        },
+      const player = new window.YT.Player(iframeRef.current, {
         events: {
           onReady: (event) => {
             if (disposed) return;
             playerRef.current = event.target;
             playerReadyRef.current = true;
 
-            try {
-              const iframe = event.target.getIframe?.();
-              if (iframe) {
-                iframe.setAttribute('allow', 'autoplay; encrypted-media');
-                iframe.setAttribute('tabindex', '-1');
-                iframe.setAttribute('aria-hidden', 'true');
-              }
-            } catch {
-              // Ignore iframe attribute access restrictions
-            }
-
-            // Intentar reproducir inmediatamente con sonido al entrar
+            // Forzar inmediatamente 144p (tiny) y sonido desde el arranque
+            forceLowestQuality(event.target);
             tryStartWithSound();
 
-            // Verificar si el navegador bloqueó el autoplay con sonido
+            // Verificación rápida: si el navegador bloqueó sonido (pausado/sin arrancar), precargar en silencio en 144p sin interrumpir si ya está cargando con sonido
             checkTimer = window.setTimeout(() => {
               if (disposed || userMutedRef.current) return;
               try {
                 const state = event.target.getPlayerState();
-                const playingAudible = state === YT_PLAYING && !event.target.isMuted();
-                if (playingAudible) {
+                const muted = event.target.isMuted();
+                if (state === YT_PLAYING && !muted) {
                   unmutedPlayingRef.current = true;
                   setIsPlaying(true);
                   setNeedsGesture(false);
                   detachGestureListeners();
+                } else if (state === YT_BUFFERING && !muted) {
+                  // Sigue cargando con sonido permitido: no silenciar
+                  return;
                 } else {
-                  // Pre-cargar en silencio y esperar la primera interacción del usuario
+                  forceLowestQuality(event.target);
                   event.target.mute();
                   event.target.playVideo();
                   setNeedsGesture(true);
@@ -162,10 +191,16 @@ export function YouTubeMusicPlayer() {
               } catch {
                 setNeedsGesture(true);
               }
-            }, 750);
+            }, 420);
           },
           onStateChange: (event) => {
             if (disposed) return;
+
+            if (event.data === YT_BUFFERING) {
+              forceLowestQuality(event.target);
+              return;
+            }
+
             if (event.data === YT_ENDED) {
               try {
                 event.target.seekTo(0, true);
@@ -177,6 +212,7 @@ export function YouTubeMusicPlayer() {
             }
 
             if (event.data === YT_PLAYING) {
+              forceLowestQuality(event.target);
               try {
                 const muted = event.target.isMuted();
                 if (!muted && !userMutedRef.current) {
@@ -191,7 +227,7 @@ export function YouTubeMusicPlayer() {
               } catch {
                 // Ignore mute check error
               }
-            } else if (event.data === 2) {
+            } else if (event.data === YT_PAUSED) {
               unmutedPlayingRef.current = false;
               setIsPlaying(false);
             }
@@ -205,12 +241,12 @@ export function YouTubeMusicPlayer() {
     attachGestureListeners();
 
     if (window.YT?.Player) {
-      createPlayer();
+      attachPlayerToIframe();
     } else {
       const prevCallback = window.onYouTubeIframeAPIReady;
       window.onYouTubeIframeAPIReady = () => {
         prevCallback?.();
-        createPlayer();
+        attachPlayerToIframe();
       };
 
       const existingScript = document.querySelector<HTMLScriptElement>(
@@ -221,21 +257,26 @@ export function YouTubeMusicPlayer() {
         script.src = 'https://www.youtube.com/iframe_api';
         script.async = true;
         document.head.appendChild(script);
-      } else {
-        // Si el script ya estaba cargado pero todavía inicializando, reintentar breve
-        fallbackTimer = window.setTimeout(() => {
-          if (!disposed && !playerReadyRef.current && window.YT?.Player) {
-            createPlayer();
-          }
-        }, 600);
       }
+
+      // Verificación breve por si la API terminó de cargar justo antes de registrar el callback
+      pollTimer = window.setInterval(() => {
+        if (disposed || playerRef.current) {
+          if (pollTimer !== null) window.clearInterval(pollTimer);
+          return;
+        }
+        if (window.YT?.Player) {
+          if (pollTimer !== null) window.clearInterval(pollTimer);
+          attachPlayerToIframe();
+        }
+      }, 120);
     }
 
     return () => {
       disposed = true;
       detachGestureListeners();
       if (checkTimer !== null) window.clearTimeout(checkTimer);
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
       try {
         playerRef.current?.destroy();
       } catch {
@@ -248,7 +289,6 @@ export function YouTubeMusicPlayer() {
 
   const handleToggleMusic = () => {
     const player = playerRef.current;
-    if (!player || !playerReadyRef.current) return;
 
     if (isPlaying && !userMuted) {
       userMutedRef.current = true;
@@ -257,39 +297,70 @@ export function YouTubeMusicPlayer() {
       setIsPlaying(false);
       setNeedsGesture(false);
       try {
-        player.pauseVideo();
+        player?.pauseVideo();
       } catch {
         // Ignore pause error
+      }
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+          '*'
+        );
+      } catch {
+        // Ignore postMessage error
       }
     } else {
       userMutedRef.current = false;
       setUserMuted(false);
       setNeedsGesture(false);
       try {
-        player.unMute();
-        player.setVolume(80);
-        player.playVideo();
+        player?.setPlaybackQuality?.('tiny');
+        player?.unMute();
+        player?.setVolume(85);
+        player?.playVideo();
       } catch {
         // Ignore play error
+      }
+      try {
+        const win = iframeRef.current?.contentWindow;
+        if (win) {
+          win.postMessage(
+            JSON.stringify({ event: 'command', func: 'setPlaybackQuality', args: ['tiny'] }),
+            '*'
+          );
+          win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+          win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [85] }), '*');
+          win.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+        }
+      } catch {
+        // Ignore postMessage error
       }
     }
   };
 
   return (
     <>
-      {/* Reproductor de YouTube invisible (solo audio, nunca visible en pantalla) */}
-      <div
-        ref={hostRef}
+      {/* Iframe dentro del viewport (144x81) invisible para evitar throttling del navegador y forzar stream 144p al instante */}
+      <iframe
+        ref={iframeRef}
+        id="cali-yt-audio-player"
+        title="Música de fondo de la invitación"
+        src={embedSrc}
+        width={144}
+        height={81}
+        allow="autoplay; encrypted-media"
+        tabIndex={-1}
         aria-hidden="true"
-        className="pointer-events-none fixed -left-[9999px] -top-[9999px] w-[200px] h-[200px] opacity-[0.001] overflow-hidden"
+        className="pointer-events-none fixed bottom-0 left-0 z-0 h-[81px] w-[144px] border-0 opacity-[0.001]"
       />
 
       {/* Botón discreto flotante para activar o silenciar la música */}
       <button
+        ref={toggleBtnRef}
         type="button"
         onClick={handleToggleMusic}
         aria-label={isPlaying ? 'Pausar música' : 'Activar música'}
-        className="fixed top-4 right-4 z-30 inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#090617]/55 px-3 py-2.5 text-[#FFFDF7] backdrop-blur-md shadow-[0_6px_20px_rgba(9,6,23,0.45)] transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE047]"
+        className="fixed top-4 left-4 z-30 inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#090617]/55 px-3 py-2.5 text-[#FFFDF7] backdrop-blur-md shadow-[0_6px_20px_rgba(9,6,23,0.45)] transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE047]"
       >
         {isPlaying ? (
           <Volume2 className="h-4 w-4 text-[#FDE047]" aria-hidden="true" />

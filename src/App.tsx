@@ -3,7 +3,7 @@ import { YouTubeMusicPlayer } from './components/YouTubeMusicPlayer';
 
 export default function App() {
   return (
-    <main className="w-full min-h-dvh bg-[#090617]">
+    <main className="relative w-full h-dvh overflow-hidden bg-[#090617]">
       <YouTubeMusicPlayer />
       <CaliAnimatedStage />
     </main>
