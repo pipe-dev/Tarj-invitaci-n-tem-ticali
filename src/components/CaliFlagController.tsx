@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import { motion, useTransform, type MotionValue } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
+import { motion, useMotionValue, useTransform, type MotionValue } from 'motion/react';
 
 interface CaliFlagControllerProps {
   /** Posición visual del rollo de la bandera (0 = desplegada completa, 1 = totalmente enrollada) */
@@ -46,26 +47,65 @@ export function CaliFlagController({
 
   const [isDragging, setIsDragging] = useState(false);
 
-  // Altura de la tela colgante que se va recogiendo etapa por etapa desde abajo hacia arriba
-  const ribbonHeight = useTransform(flagProgress, (p) => {
-    const rem = clamp(1 - p, 0, 1);
-    return `calc(16px + ${rem.toFixed(4)} * (100dvh - 44px))`;
-  });
-
-  // Posición vertical del rollo cilíndrico (baja abajo al inicio y sube hasta la esquina superior derecha)
-  const rollTop = useTransform(flagProgress, (p) => {
-    const rem = clamp(1 - p, 0, 1);
-    return `calc(8px + ${rem.toFixed(4)} * (100dvh - 48px))`;
-  });
-
-  // El rollo engrosa ligeramente a medida que acumula más tela enrollada
-  const rollHeight = useTransform(flagProgress, [0, 1], [26, 40]);
-
-  // Textura interna de la bandera girando al enrollarse alrededor del cilindro
-  const rollSpinPosY = useTransform(flagProgress, (p) => `${(p * 620).toFixed(1)}px`);
-
   const canAdvance = currentStage < totalStages && !isTransitioning;
   const canRewind = currentStage > 0;
+  const showUpCue = canAdvance && !isDragging;
+
+  // Tirón suave y repetitivo de la punta enrollada hacia arriba para mostrar la acción de forma totalmente intuitiva
+  const idleTug = useMotionValue(0);
+
+  useEffect(() => {
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!showUpCue || prefersReduced) {
+      const resetProxy = { v: idleTug.get() };
+      const resetTween = gsap.to(resetProxy, {
+        v: 0,
+        duration: 0.14,
+        ease: 'power2.out',
+        onUpdate: () => idleTug.set(resetProxy.v),
+      });
+      return () => {
+        resetTween.kill();
+      };
+    }
+
+    const proxy = { v: 0 };
+    const sync = () => idleTug.set(proxy.v);
+    const tl = gsap.timeline({ repeat: -1, repeatDelay: 0.75, delay: 0.45 });
+    tl.to(proxy, { v: 26, duration: 0.44, ease: 'power2.out', onUpdate: sync })
+      .to(proxy, { v: 7, duration: 0.22, ease: 'sine.inOut', onUpdate: sync })
+      .to(proxy, { v: 18, duration: 0.24, ease: 'power2.out', onUpdate: sync })
+      .to(proxy, { v: 0, duration: 0.4, ease: 'power2.inOut', onUpdate: sync });
+
+    return () => {
+      tl.kill();
+      idleTug.set(0);
+    };
+  }, [showUpCue, idleTug]);
+
+  // Altura de la tela colgante que se va recogiendo etapa por etapa (y se acorta al instante con cada tirón)
+  const ribbonHeight = useTransform([flagProgress, idleTug], ([p, tug]: number[]) => {
+    const rem = clamp(1 - p, 0, 1);
+    return `calc(16px + ${rem.toFixed(4)} * (100dvh - 44px) - ${tug.toFixed(1)}px)`;
+  });
+
+  // Posición vertical del rollo cilíndrico (tira hacia arriba en sincronía con la punta de la bandera)
+  const rollTop = useTransform([flagProgress, idleTug], ([p, tug]: number[]) => {
+    const rem = clamp(1 - p, 0, 1);
+    return `calc(8px + ${rem.toFixed(4)} * (100dvh - 48px) - ${tug.toFixed(1)}px)`;
+  });
+
+  // El rollo engrosa ligeramente a medida que acumula más tela enrollada (y al jalar hacia arriba)
+  const rollHeight = useTransform(
+    [flagProgress, idleTug],
+    ([p, tug]: number[]) => 26 + clamp(p, 0, 1) * 14 + (tug / 26) * 2.4
+  );
+
+  // Textura interna de la bandera girando al enrollarse alrededor del cilindro (también gira en el tirón)
+  const rollSpinPosY = useTransform(
+    [flagProgress, idleTug],
+    ([p, tug]: number[]) => `${(p * 620 + tug * 2.4).toFixed(1)}px`
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -130,8 +170,6 @@ export function CaliFlagController({
       onAdvanceStage();
     }
   };
-
-  const showUpCue = currentStage < totalStages && !isTransitioning && !isDragging;
 
   return (
     <div
@@ -227,33 +265,40 @@ export function CaliFlagController({
         />
       </motion.div>
 
-      {/* Flechita sutil junto al rollo cuando la escena actual está lista para enrollar a la siguiente */}
+      {/* Flecha amarilla grande y notable junto al rollo acompañando el tirón hacia arriba */}
       {showUpCue && (
         <motion.div
           style={{ top: rollTop }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 0.92 }}
-          transition={{ duration: 0.35 }}
-          className="pointer-events-none absolute right-[60px] sm:right-[74px] -mt-5 flex flex-col items-center"
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.3 }}
+          className="pointer-events-none absolute right-[58px] sm:right-[72px] -mt-10 flex flex-col items-center"
           aria-hidden="true"
         >
-          <motion.svg
-            width="24"
-            height="30"
-            viewBox="0 0 26 34"
+          <svg
+            width="42"
+            height="62"
+            viewBox="0 0 42 62"
             fill="none"
-            animate={{ y: [0, -8, 0] }}
-            transition={{ duration: 1.45, repeat: Infinity, ease: 'easeInOut' }}
-            className="drop-shadow-[0_2px_8px_rgba(9,6,23,0.55)]"
+            className="drop-shadow-[0_4px_14px_rgba(9,6,23,0.78)]"
           >
+            {/* Contorno oscuro sutil para máxima visibilidad sobre cielo claro u oscuro */}
             <path
-              d="M13 30V6M13 6L5.5 13.5M13 6L20.5 13.5"
-              stroke="#FFFDF7"
-              strokeWidth="2.8"
+              d="M21 56V11M21 11L9 23M21 11L33 23"
+              stroke="rgba(9, 6, 23, 0.55)"
+              strokeWidth="8.5"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
-          </motion.svg>
+            {/* Flecha principal amarilla brillante con punta súper visible */}
+            <path
+              d="M21 56V11M21 11L9 23M21 11L33 23"
+              stroke="#FDE047"
+              strokeWidth="4.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </motion.div>
       )}
     </div>

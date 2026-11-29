@@ -202,6 +202,19 @@ const INITIAL_CUMPLE_PATH = buildSnakeWavePath(320, 0, 0);
 export function CaliAnimatedStage() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const isDraggingFlagRef = useRef(false);
+  const stageSwipeRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    triggered: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    triggered: false,
+  });
   const stageIndexRef = useRef(0);
   const isTransitioningRef = useRef(false);
   const glideTweenRef = useRef<gsap.core.Tween | null>(null);
@@ -350,6 +363,70 @@ export function CaliAnimatedStage() {
   const handleFlagDragState = useCallback((dragging: boolean) => {
     isDraggingFlagRef.current = dragging;
   }, []);
+
+  // Respaldo intuitivo: deslizar hacia arriba o abajo en cualquier parte de la pantalla también enrolla/desenrolla la bandera
+  const handleStagePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a, button')) return;
+
+    stageSwipeRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      triggered: false,
+    };
+  }, []);
+
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const state = stageSwipeRef.current;
+      if (!state.active || state.pointerId !== e.pointerId || state.triggered) return;
+
+      const deltaY = state.startY - e.clientY;
+      const deltaX = Math.abs(e.clientX - state.startX);
+
+      // Solo activar cuando el gesto es claramente vertical
+      if (Math.abs(deltaY) < 10 || Math.abs(deltaY) < deltaX * 1.15) return;
+
+      isDraggingFlagRef.current = true;
+
+      const canAdvance =
+        stageIndexRef.current < TOTAL_STORY_STAGES && !isTransitioningRef.current;
+      const canRewind = stageIndexRef.current > 0;
+
+      if (deltaY > 0 && canAdvance) {
+        handleFlagPreviewOffset(clamp((deltaY / 260) * 0.085, 0, 0.085));
+      } else if (deltaY < 0 && canRewind) {
+        handleFlagPreviewOffset(-clamp((-deltaY / 260) * 0.085, 0, 0.085));
+      }
+
+      if (deltaY >= 34 && canAdvance) {
+        state.triggered = true;
+        handleFlagPreviewOffset(0);
+        handleAdvanceStage();
+      } else if (deltaY <= -34 && canRewind) {
+        state.triggered = true;
+        handleFlagPreviewOffset(0);
+        handleRewindStage();
+      }
+    },
+    [handleAdvanceStage, handleFlagPreviewOffset, handleRewindStage]
+  );
+
+  const handleStagePointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const state = stageSwipeRef.current;
+      if (!state.active || state.pointerId !== e.pointerId) return;
+
+      stageSwipeRef.current.active = false;
+      stageSwipeRef.current.pointerId = null;
+      stageSwipeRef.current.triggered = false;
+      isDraggingFlagRef.current = false;
+      handleFlagPreviewOffset(0);
+    },
+    [handleFlagPreviewOffset]
+  );
 
   // Soporte de rueda/trackpad en escritorio: avanza o retrocede 1 escena completa por gesto sin saltarse nada
   useEffect(() => {
@@ -1449,8 +1526,12 @@ export function CaliAnimatedStage() {
   return (
     <div
       ref={stageRef}
-      className="relative w-full h-dvh overflow-hidden select-none bg-[#090617]"
-      aria-label="Paisaje caleño interactivo controlado con la bandera vertical de Cali"
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerEnd}
+      onPointerCancel={handleStagePointerEnd}
+      className="relative w-full h-dvh overflow-hidden select-none touch-none bg-[#090617]"
+      aria-label="Paisaje caleño interactivo controlado con la bandera vertical de Cali o deslizando hacia arriba"
     >
         <svg
           viewBox="0 0 1000 900"
@@ -2562,22 +2643,9 @@ export function CaliAnimatedStage() {
                 fill="#FFFDF7"
               />
 
-              {/* Mano derecha separada de la manga sosteniendo el pincel */}
+              {/* Mano derecha separada de la manga, limpia y abierta */}
               <path
                 d="M 31.0 -65.0 L 33.2 -65.0 A 2.3 2.3 0 0 1 33.2 -60.4 L 29.0 -60.4 Z"
-                fill="#FFFDF7"
-              />
-              <line
-                x1="31.8"
-                y1="-58.4"
-                x2="35.8"
-                y2="-71.2"
-                stroke="#FFFDF7"
-                strokeWidth="1.05"
-                strokeLinecap="round"
-              />
-              <path
-                d="M 35.4 -70.3 C 34.4 -72.1 35.2 -74.2 37.0 -75.6 C 37.6 -73.6 37.1 -71.5 36.0 -70.1 Z"
                 fill="#FFFDF7"
               />
 
@@ -3286,42 +3354,59 @@ export function CaliAnimatedStage() {
           <p>Confirmáme si venís o no porque son cupos limitados.</p>
         </div>
 
-        {/* Mensaje inicial en el cielo azul invitando a enrollar la bandera de Cali */}
+        {/* Mensaje inicial en el cielo azul invitando a enrollar la bandera de Cali hasta arriba */}
         <motion.div
           style={{
             opacity: enrollPromptOpacity,
             y: enrollPromptY,
             visibility: enrollPromptVisibility,
           }}
-          className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-6 pr-[72px] sm:pr-[88px] text-center"
+          className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-6 pr-[76px] sm:pr-[94px] text-center"
         >
           <p
-            className="text-[#FFFDF7] drop-shadow-[0_6px_22px_rgba(3,105,161,0.52)] leading-[1.04] tracking-[-0.025em]"
+            className="text-[#FFFDF7] drop-shadow-[0_6px_22px_rgba(3,105,161,0.58)] leading-[1.02] tracking-[-0.025em]"
             style={{
               fontFamily: "'Bagel Fat One', system-ui, sans-serif",
-              fontSize: 'clamp(2.35rem, 8.6vw, 4.1rem)',
+              fontSize: 'clamp(2.2rem, 8.2vw, 3.9rem)',
             }}
           >
             Enrolla la bandera
+            <span
+              className="block mt-1 text-[#FDE047] drop-shadow-[0_5px_18px_rgba(3,105,161,0.65)]"
+              style={{
+                fontSize: 'clamp(1.95rem, 7.2vw, 3.35rem)',
+              }}
+            >
+              hasta arriba
+            </span>
           </p>
+
+          {/* Flecha grande y muy notable señalando hacia la bandera y el gesto hacia arriba */}
           <motion.div
-            animate={{ x: [0, 8, 0] }}
-            transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
-            className="mt-4 flex items-center gap-2 text-[#FFFDF7]/92 drop-shadow-[0_2px_10px_rgba(3,105,161,0.45)]"
+            animate={{ x: [0, 11, 0], y: [3, -6, 3] }}
+            transition={{ duration: 1.55, repeat: Infinity, ease: 'easeInOut' }}
+            className="mt-5 flex items-center justify-center drop-shadow-[0_6px_16px_rgba(3,69,115,0.65)]"
             aria-hidden="true"
           >
-            <svg width="74" height="30" viewBox="0 0 74 30" fill="none">
+            <svg width="118" height="58" viewBox="0 0 118 58" fill="none">
               <path
-                d="M4 16 C 24 22, 46 20, 66 9"
-                stroke="#FFFDF7"
-                strokeWidth="2.8"
+                d="M10 42 C 42 46, 76 38, 102 12"
+                stroke="#FDE047"
+                strokeWidth="5.2"
                 strokeLinecap="round"
-                strokeDasharray="5 6"
+                strokeDasharray="10 8"
               />
               <path
-                d="M57 5 L 68 8.5 L 61 18"
+                d="M84 10 L 105 9 L 102 30"
                 stroke="#FFFDF7"
-                strokeWidth="2.8"
+                strokeWidth="5.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M84 10 L 105 9 L 102 30"
+                stroke="#FDE047"
+                strokeWidth="3.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
